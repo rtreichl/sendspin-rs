@@ -179,6 +179,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestServer<S> {
 
     /// The next JSON message from the client as text, or `None` once it closed.
     pub async fn recv_json(&mut self) -> Option<String> {
+        let plaintext = self.recv_plaintext().await?;
+        assert_eq!(plaintext[0], 0, "client sent a non-JSON binary message");
+        Some(String::from_utf8(plaintext[1..].to_vec()).unwrap())
+    }
+
+    /// The next decrypted message from the client, its type in byte 0, or `None` once it closed.
+    pub async fn recv_plaintext(&mut self) -> Option<Vec<u8>> {
         loop {
             match self.ws.next().await? {
                 Ok(WsMessage::Binary(ciphertext)) => {
@@ -188,8 +195,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestServer<S> {
                         .read_message(self.recv_nonce, &ciphertext, &mut plaintext)
                         .unwrap();
                     self.recv_nonce += 1;
-                    assert_eq!(plaintext[0], 0, "client sent a non-JSON binary message");
-                    return Some(String::from_utf8(plaintext[1..len].to_vec()).unwrap());
+                    plaintext.truncate(len);
+                    return Some(plaintext);
                 }
                 Ok(WsMessage::Close(_)) | Err(_) => return None,
                 Ok(WsMessage::Text(text)) => panic!("client sent cleartext {text}"),

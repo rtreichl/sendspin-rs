@@ -406,16 +406,22 @@ async fn queued_codec_transition(first: Codec) {
         .unwrap();
     f.server_tx
         .send(
-            serde_json::to_string(&Message::ServerCommand(ServerCommand { player: None }))
-                .unwrap()
-                .into(),
+            serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None,
+            }))
+            .unwrap()
+            .into(),
         )
         .unwrap();
     match timeout(Duration::from_secs(5), split.messages.recv())
         .await
         .unwrap()
     {
-        Some(Message::ServerCommand(ServerCommand { player: None })) => {}
+        Some(Message::ServerCommand(ServerCommand {
+            source: None,
+            player: None,
+        })) => {}
         other => panic!("expected queue marker, got {other:?}"),
     }
 
@@ -785,6 +791,7 @@ async fn urgent_clear_volume_end_and_malformed_input_preserve_new_media() {
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::Volume,
                     volume: Some(42),
@@ -930,6 +937,7 @@ async fn preparation_worker_blocked_before_decode_does_not_block_urgent_controls
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::Volume,
                     volume: Some(42),
@@ -1003,9 +1011,12 @@ async fn clock_reply_uses_observed_client_time_and_graceful_peer_close_rejects_h
     answer_time_burst(&mut f.observed, &f.server_tx, &f.clock, t1, &[1_000; 8]).await;
     f.server_tx
         .send(
-            serde_json::to_string(&Message::ServerCommand(ServerCommand { player: None }))
-                .unwrap()
-                .into(),
+            serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None,
+            }))
+            .unwrap()
+            .into(),
         )
         .unwrap();
     match timeout(Duration::from_secs(5), split.messages.recv())
@@ -1167,6 +1178,7 @@ async fn reporter_waits_for_applied_output_and_preserves_initial_fields() {
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::Volume,
                     volume: Some(41),
@@ -1211,6 +1223,7 @@ async fn reporter_omits_disabled_fields_and_deduplicates_local_controls() {
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::SetOutputDelay,
                     volume: None,
@@ -1411,6 +1424,7 @@ async fn unavailable_state_suppresses_pending_control_report() {
         .sender
         .send_message(Message::ClientState(
             sendspin::protocol::messages::ClientState {
+                source: None,
                 artwork: None,
                 available: false,
                 player: None,
@@ -1430,6 +1444,7 @@ async fn unavailable_state_suppresses_pending_control_report() {
         .sender
         .send_message(Message::ClientState(
             sendspin::protocol::messages::ClientState {
+                source: None,
                 artwork: None,
                 available: true,
                 player: Some(PlayerState {
@@ -1521,6 +1536,7 @@ async fn server_command_outside_reported_capabilities_is_ignored() {
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::Volume,
                     volume: Some(42),
@@ -1580,6 +1596,7 @@ async fn server_command_applies_once_capability_is_reported() {
     f.server_tx
         .send(
             serde_json::to_string(&Message::ServerCommand(ServerCommand {
+                source: None,
                 player: Some(PlayerCommand {
                     command: PlayerCommandType::Volume,
                     volume: Some(42),

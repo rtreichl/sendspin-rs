@@ -293,6 +293,24 @@ where
     Ok(())
 }
 
+/// Send `payload` encrypted as a message of this type. Local change
+pub(crate) async fn send_binary<S>(
+    sink: &mut SplitSink<WebSocketStream<S>, WsMessage>,
+    encryptor: &mut Encryptor,
+    message_type: u8,
+    payload: &[u8],
+) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    for frame in encryptor.seal(message_type, payload)? {
+        sink.send(frame)
+            .await
+            .map_err(|e| Error::WebSocket(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Receive the next encrypted JSON message while the connection is being set up.
 pub(crate) async fn recv_encrypted<S>(
     stream: &mut SplitStream<WebSocketStream<S>>,

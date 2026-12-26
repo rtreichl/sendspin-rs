@@ -6,10 +6,12 @@ use crate::error::Error;
 use crate::log_sampling::should_log_sample;
 use crate::protocol::activation::admit;
 use crate::protocol::messages::{
-    ArtworkFormatRequest, AudioFormatSpec, ClientCommand, ClientGoodbye, ClientHello, ClientState,
-    ClientStateUpdate, ClientSyncState, ClientTime, ControllerCommand, ControllerCommandType,
-    GoodbyeReason, Message, PlayerStateUpdate, RepeatMode, ServerActivate, ServerHello, ServerTime,
-    StreamEnd, StreamRequestFormat, StreamStart, VisualizerDataType, VisualizerFormatRequest,
+    Activity, ArtworkFormatRequest, AudioFormatSpec, ClientCommand, ClientGoodbye, ClientHello,
+    ClientState, ClientStateUpdate, ClientStreamEnd, ClientStreamStart, ClientSyncState,
+    ClientTime, ControllerCommand, ControllerCommandType, GoodbyeReason, Message,
+    PlayerStateUpdate, RepeatMode, ServerActivate, ServerHello, ServerTime, Signal, SourceFormat,
+    SourceState, StreamEnd, StreamRequestFormat, StreamStart, VisualizerDataType,
+    VisualizerFormatRequest,
 };
 use crate::protocol::noise::{
     self, Decryptor, Encryptor, Identity, PskCategory, Session, HANDSHAKE_TIMEOUT,
@@ -49,7 +51,14 @@ pub(crate) enum WriteCommand {
     },
     /// Close the WebSocket without sending a Sendspin message.
     Close,
-    ReportArtwork,
+    /// Report the artwork and source state again, after their role was added.
+    ReportRetained,
+    /// Local change
+    Binary {
+        message_type: u8,
+        payload: Vec<u8>,
+        ack: oneshot::Sender<Result<(), Error>>,
+    },
 }
 
 async fn writer_task<S>(
@@ -62,28 +71,56 @@ async fn writer_task<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut artwork = None;
+    let mut source = None;
     // `available` is required on every `client/state`, so reactivating the
     // artwork role must resend the last reported availability alongside the
     // retained artwork object.
     let mut available = None;
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            WriteCommand::ReportArtwork => {
-                if !activation.borrow().is_active(ARTWORK_V1) {
+            WriteCommand::ReportRetained => {
+                let Some(available) = available else {
                     continue;
-                }
-                if let (Some(artwork), Some(available)) = (artwork.clone(), available) {
-                    let msg = Message::ClientState(ClientState {
-                        available,
-                        artwork: Some(artwork),
-                        ..Default::default()
-                    });
-                    if noise::send_encrypted(&mut sink, &mut encryptor, &msg)
+                };
+                let retained = Message::ClientState(ClientState {
+                    available,
+                    player: None,
+                    artwork: artwork.clone(),
+                    source: source.clone(),
+                });
+                let Some(msg) = strip_inactive_roles(retained, &activation.borrow()) else {
+                    continue;
+                };
+                let empty = matches!(&msg, Message::ClientState(state)
+                    if state.artwork.is_none() && state.source.is_none());
+                if !empty
+                    && noise::send_encrypted(&mut sink, &mut encryptor, &msg)
                         .await
                         .is_err()
-                    {
-                        break;
-                    }
+                {
+                    break;
+                }
+            }
+            WriteCommand::Binary {
+                message_type,
+                payload,
+                ack,
+            } => {
+                let allowed = {
+                    let activation = activation.borrow();
+                    activation.is_active(SOURCE_V1)
+                        && activation.activities.contains(&Activity::Playback)
+                };
+                if !allowed {
+                    let _ = ack.send(Ok(()));
+                    continue;
+                }
+                let result =
+                    noise::send_binary(&mut sink, &mut encryptor, message_type, &payload).await;
+                let failed = result.is_err();
+                let _ = ack.send(result);
+                if failed {
+                    break;
                 }
             }
             WriteCommand::Send { msg, ack } => {
@@ -91,6 +128,9 @@ async fn writer_task<S>(
                     available = Some(state.available);
                     if let Some(update) = &state.artwork {
                         artwork = Some(update.clone());
+                    }
+                    if let Some(update) = &state.source {
+                        source = Some(update.clone());
                     }
                 }
                 let gated = strip_inactive_roles(*msg, &activation.borrow());
@@ -138,6 +178,9 @@ fn strip_inactive_roles(msg: Message, activation: &ServerActivate) -> Option<Mes
             }
             if !activation.is_active(ARTWORK_V1) {
                 state.artwork = None;
+            }
+            if !activation.is_active(SOURCE_V1) {
+                state.source = None;
             }
             // `available` is required on every message, so a `client/state`
             // with all role objects stripped still carries meaningful data.
@@ -206,6 +249,7 @@ const PLAYER_V1: &str = "player@v1";
 const ARTWORK_V1: &str = "artwork@v1";
 const VISUALIZER_V1: &str = "visualizer@v1";
 const CONTROLLER_V1: &str = "controller@v1";
+const SOURCE_V1: &str = "source@v1";
 
 /// Which role streams are currently active, updated by the message router from
 /// `stream/start` and `stream/end`.
@@ -323,10 +367,11 @@ impl WsSender {
         let Some(reporter) = &self.reporter else {
             let state = {
                 let mut retained = self.retained_state.lock();
-                let artwork = update.artwork.clone();
+                let (artwork, source) = (update.artwork.clone(), update.source.clone());
                 crate::protocol::state_reporter::apply_update(&mut retained, update);
                 ClientState {
                     artwork,
+                    source,
                     ..retained.clone()
                 }
             };
@@ -539,6 +584,52 @@ impl WsSender {
         .await
     }
 
+    /// Report whether the source has input audio to offer. Local change, as the three below.
+    pub async fn set_source_signal(&self, signal: Signal) -> Result<(), Error> {
+        let source = self.retained_state.lock().source.clone();
+        let source = source.ok_or_else(|| Error::Protocol("the client is no source".into()))?;
+        let source = SourceState { signal, ..source };
+        self.retained_state.lock().source = Some(source.clone());
+        self.send_state_update(ClientStateUpdate {
+            source: Some(source),
+            ..ClientStateUpdate::default()
+        })
+        .await
+    }
+
+    /// Open the input stream. Only allowed once after every `start` command.
+    pub async fn start_source(&self, format: SourceFormat) -> Result<(), Error> {
+        self.send_raw(Message::ClientStreamStart(ClientStreamStart {
+            source: Some(format),
+        }))
+        .await
+    }
+
+    /// End the input stream, or decline a `start` command.
+    pub async fn end_source(&self) -> Result<(), Error> {
+        self.send_raw(Message::ClientStreamEnd(ClientStreamEnd {
+            roles: Some(vec!["source".into()]),
+        }))
+        .await
+    }
+
+    /// Send at most 150 ms of captured audio. `timestamp` is the server time in microseconds at
+    /// which the first sample was captured. Returns once the audio is on the wire, so a slow
+    /// connection slows down the caller. Without the role or the playback activity it is dropped.
+    pub async fn send_source_audio(&self, timestamp: i64, audio: &[u8]) -> Result<(), Error> {
+        let (ack, result) = oneshot::channel();
+        self.tx
+            .send(WriteCommand::Binary {
+                message_type: binary_types::SOURCE_AUDIO,
+                payload: [&timestamp.to_be_bytes(), audio].concat(),
+                ack,
+            })
+            .map_err(|_| Error::WebSocket("connection closed".to_string()))?;
+        result
+            .await
+            .map_err(|_| Error::WebSocket("connection closed".to_string()))?
+    }
+
     fn send_goodbye(
         &self,
         reason: GoodbyeReason,
@@ -732,6 +823,8 @@ pub mod binary_types {
     pub const ARTWORK_CHANNEL_2: u8 = 0x0A;
     /// Artwork channel 3 (type 11)
     pub const ARTWORK_CHANNEL_3: u8 = 0x0B;
+    /// Captured audio from a source to the server (type 12). Local change
+    pub const SOURCE_AUDIO: u8 = 0x0C;
     /// Visualizer loudness data (type 16).
     pub const VISUALIZER_LOUDNESS: u8 = 0x10;
     /// Visualizer beat data (type 17).
@@ -1356,7 +1449,7 @@ impl ProtocolClient {
             reporter_handle: None,
         };
 
-        if activation.is_active(PLAYER_V1) {
+        if activation.is_active(PLAYER_V1) || activation.is_active(SOURCE_V1) {
             match tokio::time::timeout(HANDSHAKE_TIMEOUT, synced_rx).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => {
@@ -1709,7 +1802,10 @@ impl Router {
                     ("color", "color@v1"),
                 ],
             ),
-            Some("server/command") => ("server/command", &[("player", PLAYER_V1)]),
+            Some("server/command") => (
+                "server/command",
+                &[("player", PLAYER_V1), ("source", SOURCE_V1)],
+            ),
             Some("stream/start") => ("stream/start", &[("player", PLAYER_V1)]),
             _ => return Ok(true),
         };
@@ -1761,6 +1857,15 @@ impl Router {
                 }
             }
             "server/command" => {
+                let may_start = activation.activities.contains(&Activity::Playback)
+                    && self.sinks.reported_available();
+                if !may_start
+                    && payload
+                        .get("source")
+                        .is_some_and(|s| s["command"] == "start")
+                {
+                    payload.remove("source");
+                }
                 if let Some(player) = payload.get("player") {
                     let required = match player["command"].as_str() {
                         Some("volume") => PlayerStateCommand::Volume,
@@ -1901,12 +2006,14 @@ impl Router {
             self.sinks.dispatch_message(Message::StreamEnd(end));
         }
         let player_added = next.is_active(PLAYER_V1) && !current.is_active(PLAYER_V1);
-        let artwork_added = next.is_active(ARTWORK_V1) && !current.is_active(ARTWORK_V1);
+        let state_added = [ARTWORK_V1, SOURCE_V1]
+            .iter()
+            .any(|role| next.is_active(role) && !current.is_active(role));
         self.scheduler.retain_active(&next);
         self.publish_state();
         self.activation.send_replace(next.clone());
-        if artwork_added {
-            let _ = self.sender.tx.send(WriteCommand::ReportArtwork);
+        if state_added {
+            let _ = self.sender.tx.send(WriteCommand::ReportRetained);
         }
         if player_added {
             self.sender.queue_player_report();
@@ -2174,7 +2281,10 @@ mod tests {
         frames.extend(
             encryptor
                 .seal_json(&Message::ServerCommand(
-                    crate::protocol::messages::ServerCommand { player: None },
+                    crate::protocol::messages::ServerCommand {
+                        source: None,
+                        player: None,
+                    },
                 ))
                 .unwrap(),
         );

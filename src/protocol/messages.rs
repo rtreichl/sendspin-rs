@@ -80,6 +80,15 @@ pub enum Message {
     #[serde(rename = "stream/request-format")]
     StreamRequestFormat(StreamRequestFormat),
 
+    // === Client stream messages ===
+    /// The client opens its input stream. Local change
+    #[serde(rename = "client-stream/start")]
+    ClientStreamStart(ClientStreamStart),
+
+    /// The client ends its input stream. Local change
+    #[serde(rename = "client-stream/end")]
+    ClientStreamEnd(ClientStreamEnd),
+
     // === Group messages ===
     /// Group update notification
     #[serde(rename = "group/update")]
@@ -520,6 +529,9 @@ pub struct ClientState {
     /// Artwork state (if artwork role active).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artwork: Option<ArtworkClientState>,
+    /// Source state (if source role active). Local change
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceState>,
 }
 
 impl Default for ClientState {
@@ -528,6 +540,7 @@ impl Default for ClientState {
             available: true,
             player: None,
             artwork: None,
+            source: None,
         }
     }
 }
@@ -545,6 +558,8 @@ pub struct ClientStateUpdate {
     pub player: Option<PlayerStateUpdate>,
     /// Complete artwork channel state, when included.
     pub artwork: Option<ArtworkClientState>,
+    /// Complete source state, when included. Local change
+    pub source: Option<SourceState>,
 }
 
 impl From<ClientState> for ClientStateUpdate {
@@ -553,6 +568,7 @@ impl From<ClientState> for ClientStateUpdate {
             available: Some(state.available),
             player: state.player.map(Into::into),
             artwork: state.artwork,
+            source: state.source,
         }
     }
 }
@@ -852,6 +868,95 @@ pub struct ServerCommand {
     /// Player command (if targeting player role)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub player: Option<PlayerCommand>,
+    /// Source command (if targeting source role). Local change
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceCommand>,
+}
+
+// Local change: the `source@v1` role, a client that captures audio.
+
+/// Whether the source has input audio to offer
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Signal {
+    /// There is audio
+    Present,
+    /// There is silence
+    Absent,
+}
+
+/// `source` object in `client/state`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceState {
+    /// Whether there is input audio to offer
+    pub signal: Signal,
+    /// Commands besides `start` and `stop`, only `set_name` exists
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported_commands: Option<Vec<String>>,
+    /// Name of the input, at most 64 bytes
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `source` object in `server/command`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceCommand {
+    /// Command to execute
+    pub command: SourceCommandType,
+    /// With `stop`: the server does not accept the announced format
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported_format: Option<bool>,
+    /// With `set_name`: the new name, empty to remove it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Source command type
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceCommandType {
+    /// Open one input stream
+    Start,
+    /// End the input stream
+    Stop,
+    /// Rename the input
+    SetName,
+    /// Unknown command (forward compatibility)
+    #[serde(other)]
+    Unknown,
+}
+
+/// `client-stream/start` message
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClientStreamStart {
+    /// Format of the input stream
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceFormat>,
+}
+
+/// Format of an input stream. Every server accepts `flac` and `pcm` with 16 or 24 bits, one or two
+/// channels and 16, 44.1 or 48 kHz.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceFormat {
+    /// `opus`, `flac` or `pcm`
+    pub codec: String,
+    /// Number of channels
+    pub channels: u8,
+    /// Sample rate in Hz
+    pub sample_rate: u32,
+    /// Bits per sample, little-endian for `pcm`
+    pub bit_depth: u8,
+    /// Base64, required for `flac`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codec_header: Option<String>,
+}
+
+/// `client-stream/end` message
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClientStreamEnd {
+    /// Roles whose stream ends, all if absent
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<String>>,
 }
 
 /// Player-specific command from server

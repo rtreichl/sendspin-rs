@@ -6,8 +6,8 @@ use crate::protocol::listener::ProtocolListener;
 use crate::protocol::messages::{
     ArtworkChannelState, ArtworkClientState, ArtworkSource, ArtworkStateFormat, ArtworkV1Support,
     AudioFormatSpec, ClientHello, ClientState, ClientSyncState, DeviceInfo, ImageFormat,
-    PlayerState, PlayerStateCommand, PlayerV1Support, SupportedPairMethods, UnpairedAccess,
-    VisualizerV1Support,
+    PlayerState, PlayerStateCommand, PlayerV1Support, SourceState, SupportedPairMethods,
+    UnpairedAccess, VisualizerV1Support,
 };
 use crate::protocol::noise::Identity;
 use crate::protocol::persistence::PersistenceProvider;
@@ -40,6 +40,7 @@ pub(crate) struct ProtocolClientBuilderRaw {
     metadata: bool,
     controller: bool,
     color: bool,
+    source: Option<SourceState>,
 }
 
 impl From<ProtocolClientBuilderRaw> for ProtocolClientBuilder {
@@ -64,6 +65,9 @@ impl From<ProtocolClientBuilderRaw> for ProtocolClientBuilder {
         if raw.color {
             supported_roles.push("color@v1".to_string());
         }
+        if raw.source.is_some() {
+            supported_roles.push("source@v1".to_string());
+        }
 
         ProtocolClientBuilder {
             persistence: raw.persistence,
@@ -82,6 +86,7 @@ impl From<ProtocolClientBuilderRaw> for ProtocolClientBuilder {
             initial_player_state: raw.initial_player_state,
             automatic_player_state: raw.automatic_player_state,
             unpaired_access: raw.unpaired_access,
+            source: raw.source,
         }
     }
 }
@@ -129,6 +134,9 @@ pub struct ProtocolClientBuilderFields {
     controller: bool,
     #[builder(default = false, setter(transform = || true))]
     color: bool,
+    /// Offer captured audio (`source@v1`) with this initial state. Local change
+    #[builder(default = None, setter(transform = |x: SourceState| Some(x)))]
+    source: Option<SourceState>,
 }
 
 impl From<ProtocolClientBuilderFields> for ProtocolClientBuilder {
@@ -150,6 +158,7 @@ impl From<ProtocolClientBuilderFields> for ProtocolClientBuilder {
             metadata: fields.metadata,
             controller: fields.controller,
             color: fields.color,
+            source: fields.source,
         };
         raw.into()
     }
@@ -175,6 +184,7 @@ pub struct ProtocolClientBuilder {
     initial_player_state: Option<PlayerState>,
     automatic_player_state: bool,
     unpaired_access: bool,
+    source: Option<SourceState>,
     clock: Arc<dyn Clock>,
 }
 
@@ -339,6 +349,7 @@ impl ProtocolClientBuilder {
             available: self.initial_sync_state == ClientSyncState::Synchronized,
             player: self.initial_player_state.map(clamp_player_state),
             artwork,
+            source: self.source,
         };
 
         Ok(ConnectParams {

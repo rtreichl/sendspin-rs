@@ -328,6 +328,7 @@ fn test_server_hello_deserialization() {
 #[test]
 fn test_client_state_serialization() {
     let state = ClientState {
+        source: None,
         artwork: None,
         available: true,
         player: Some(PlayerState {
@@ -353,6 +354,7 @@ fn test_client_state_serialization() {
 #[test]
 fn test_client_state_reports_unavailable_for_external_source() {
     let state = ClientState {
+        source: None,
         artwork: None,
         available: false,
         player: None,
@@ -1664,6 +1666,7 @@ fn test_player_state_ignores_legacy_state_field() {
 #[test]
 fn test_player_state_supported_commands_roundtrip() {
     let state = ClientState {
+        source: None,
         artwork: None,
         available: true,
         player: Some(PlayerState {

@@ -123,6 +123,10 @@ impl ReceiveSinks {
         )
     }
 
+    pub(crate) fn reported_available(&self) -> bool {
+        self.reported.lock().available
+    }
+
     pub(crate) fn supports_player_command(&self, command: PlayerStateCommand) -> bool {
         self.reported.lock().supported_commands.contains(&command)
     }
@@ -255,8 +259,14 @@ impl ReceiveSinks {
                 }
             }
             Message::ServerCommand(command) => {
-                let Some(player) = command.player else {
-                    self.forward_message(Message::ServerCommand(command));
+                let ServerCommand { player, source } = command;
+                if source.is_some() || player.is_none() {
+                    self.forward_message(Message::ServerCommand(ServerCommand {
+                        player: None,
+                        source,
+                    }));
+                }
+                let Some(player) = player else {
                     return;
                 };
                 let valid = match player.command {
@@ -294,6 +304,7 @@ impl ReceiveSinks {
                     }
                 } else if !valid {
                     self.forward_message(Message::ServerCommand(ServerCommand {
+                        source: None,
                         player: Some(player),
                     }));
                 }
@@ -502,6 +513,7 @@ mod tests {
         }));
         let mut controls_rx = session.controls();
         sinks.dispatch_message(Message::ServerCommand(ServerCommand {
+            source: None,
             player: Some(PlayerCommand {
                 command: PlayerCommandType::Volume,
                 volume: Some(80),
@@ -632,7 +644,10 @@ mod tests {
         sinks.dispatch_binary(BinaryFrame::Artwork(super::tests::artwork(1, 2, &[2])));
         sinks.dispatch_binary(BinaryFrame::Visualizer(super::tests::visualizer(3, &[3])));
         sinks.dispatch_binary(BinaryFrame::Audio(audio(4, &[4, 5])));
-        sinks.dispatch_message(Message::ServerCommand(ServerCommand { player: None }));
+        sinks.dispatch_message(Message::ServerCommand(ServerCommand {
+            source: None,
+            player: None,
+        }));
         assert!(!sinks.artwork_open);
         assert!(sinks.visualizer_open);
         assert!(sinks.player_open);
@@ -666,7 +681,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             messages.recv().await,
-            Some(Message::ServerCommand(ServerCommand { player: None }))
+            Some(Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None
+            }))
         ));
         artwork.shutdown().await;
         visualizer.shutdown().await;
@@ -708,7 +726,10 @@ mod tests {
         sinks.dispatch_binary(BinaryFrame::Visualizer(super::tests::visualizer(1, &[2])));
         sinks.dispatch_binary(BinaryFrame::Artwork(super::tests::artwork(2, 3, &[3])));
         sinks.dispatch_binary(BinaryFrame::Audio(audio(4, &[4, 5])));
-        sinks.dispatch_message(Message::ServerCommand(ServerCommand { player: None }));
+        sinks.dispatch_message(Message::ServerCommand(ServerCommand {
+            source: None,
+            player: None,
+        }));
         assert!(!sinks.visualizer_open);
         assert!(sinks.artwork_open);
         assert!(sinks.player_open);
@@ -742,7 +763,10 @@ mod tests {
         .unwrap();
         assert!(matches!(
             messages.recv().await,
-            Some(Message::ServerCommand(ServerCommand { player: None }))
+            Some(Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None
+            }))
         ));
         artwork.shutdown().await;
         visualizer.shutdown().await;
@@ -753,11 +777,17 @@ mod tests {
     async fn receive_sinks_forward_fallback_messages_once() {
         let (mut sinks, _, _, _, mut messages) =
             ReceiveSinks::channel(controls(), reported_capable());
-        let message = Message::ServerCommand(ServerCommand { player: None });
+        let message = Message::ServerCommand(ServerCommand {
+            source: None,
+            player: None,
+        });
         sinks.dispatch_message(message);
         assert!(matches!(
             messages.recv().await,
-            Some(Message::ServerCommand(ServerCommand { player: None }))
+            Some(Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None
+            }))
         ));
         assert!(messages.try_recv().is_err());
     }
@@ -776,6 +806,7 @@ mod tests {
             roles: Some(vec!["player".into()]),
         }));
         sinks.dispatch_message(Message::ServerCommand(ServerCommand {
+            source: None,
             player: Some(PlayerCommand {
                 command: PlayerCommandType::Volume,
                 volume: Some(77),
@@ -784,7 +815,10 @@ mod tests {
             }),
         }));
         controls_rx.changed().await.unwrap();
-        sinks.dispatch_message(Message::ServerCommand(ServerCommand { player: None }));
+        sinks.dispatch_message(Message::ServerCommand(ServerCommand {
+            source: None,
+            player: None,
+        }));
 
         assert!(matches!(
             session.recv().await,
@@ -798,7 +832,10 @@ mod tests {
         assert_eq!(session.controls().borrow().volume, 77);
         assert!(matches!(
             messages.recv().await,
-            Some(Message::ServerCommand(ServerCommand { player: None }))
+            Some(Message::ServerCommand(ServerCommand {
+                source: None,
+                player: None
+            }))
         ));
     }
 
@@ -899,6 +936,7 @@ mod tests {
 
     fn volume_command(volume: u8) -> Message {
         Message::ServerCommand(ServerCommand {
+            source: None,
             player: Some(PlayerCommand {
                 command: PlayerCommandType::Volume,
                 volume: Some(volume),
@@ -991,6 +1029,7 @@ mod tests {
     async fn reported_state_note_written_tracks_availability_and_capabilities() {
         let reported = reported(true, vec![]);
         let mut state = ClientState {
+            source: None,
             available: false,
             player: None,
             artwork: None,

@@ -92,6 +92,9 @@ pub(crate) fn apply_update(state: &mut ClientState, update: ClientStateUpdate) {
     if update.artwork.is_some() {
         state.artwork = update.artwork;
     }
+    if update.source.is_some() {
+        state.source = update.source;
+    }
 }
 
 /// Fold a transmitted `client/state` into the retained snapshot: availability
@@ -104,6 +107,9 @@ pub(crate) fn note_sent(retained: &mut ClientState, sent: &ClientState) {
     }
     if sent.artwork.is_some() {
         retained.artwork.clone_from(&sent.artwork);
+    }
+    if sent.source.is_some() {
+        retained.source.clone_from(&sent.source);
     }
 }
 
@@ -137,6 +143,7 @@ async fn reconcile_post_state(
     send(
         output,
         Message::ClientState(ClientState {
+            source: None,
             available,
             artwork: None,
             player: Some(player.clone()),
@@ -163,6 +170,7 @@ pub(crate) async fn run(mut config: Config) {
         if send(
             &config.output,
             Message::ClientState(ClientState {
+                source: None,
                 available,
                 artwork: None,
                 player: Some(player.clone()),
@@ -184,7 +192,7 @@ pub(crate) async fn run(mut config: Config) {
                 let mut next = player.clone();
                 apply_controls(&mut next, &controls);
                 player = next.clone();
-                if let Err(error) = send(&config.output, Message::ClientState(ClientState { artwork: None, available, player: Some(next) })).await {
+                if let Err(error) = send(&config.output, Message::ClientState(ClientState { source: None, artwork: None, available, player: Some(next) })).await {
                     log::debug!("Player state reporter exiting: {error}");
                     break;
                 }
@@ -211,7 +219,7 @@ pub(crate) async fn run(mut config: Config) {
                             );
                             last_controls = boundary_applied_controls;
                         }
-                        let result = send(&config.output, Message::ClientState(ClientState { artwork: update.artwork,
+                        let result = send(&config.output, Message::ClientState(ClientState { source: update.source, artwork: update.artwork,
                             available,
                             player: if became_unavailable {
                                 update.player.map(|_| player.clone())
@@ -239,14 +247,14 @@ pub(crate) async fn run(mut config: Config) {
                     }
                     Command::Enter { ack } => {
                         available = false;
-                        let result = send(&config.output, Message::ClientState(ClientState { artwork: None, available: false, player: None })).await;
+                        let result = send(&config.output, Message::ClientState(ClientState { source: None, artwork: None, available: false, player: None })).await;
                         let _ = ack.send(result);
                     }
                     Command::Exit { player: patch, controls: boundary, ack } => {
                         available = true;
                         synchronize_player(&mut player, &boundary, patch);
                         last_controls = boundary.clone();
-                        let result = send(&config.output, Message::ClientState(ClientState { artwork: None, available: true, player: Some(player.clone()) })).await;
+                        let result = send(&config.output, Message::ClientState(ClientState { source: None, artwork: None, available: true, player: Some(player.clone()) })).await;
                         let reconciled = if result.is_ok() {
                             reconcile_post_state(
                                 &config.output,
@@ -353,6 +361,7 @@ mod tests {
 
     fn initial(volume: u8) -> ClientState {
         ClientState {
+            source: None,
             artwork: None,
             available: true,
             player: Some(PlayerState {
@@ -500,6 +509,7 @@ mod tests {
             commands: command_rx,
             controls: controls_rx,
             initial: ClientState {
+                source: None,
                 artwork: None,
                 available: false,
                 player: Some(PlayerState {
@@ -645,6 +655,7 @@ mod tests {
             commands: command_rx,
             controls: controls_rx,
             initial: ClientState {
+                source: None,
                 artwork: None,
                 available: false,
                 player: Some(PlayerState {
