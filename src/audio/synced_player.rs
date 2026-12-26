@@ -16,7 +16,7 @@ use cpal::{Device, SampleFormat, Stream, StreamConfig};
 use cpal::{Sample, I24, U24};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1197,8 +1197,39 @@ impl CallbackStats {
     }
 }
 
+// Local change: counters the application can read.
+#[derive(Default)]
+struct PlaybackCounters {
+    rendering: AtomicBool,
+    sync_error_us: AtomicI64,
+    frames_rendered: AtomicU64,
+    frames_inserted: AtomicU64,
+    frames_dropped: AtomicU64,
+    underruns: AtomicU64,
+}
+
+/// What the audio callback has done since the output was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaybackStats {
+    /// Whether the last callback played audio rather than silence.
+    pub rendering: bool,
+    /// Filtered distance from the server timeline; positive means late.
+    pub sync_error_us: i64,
+    /// Frames sent to the device, without silence before and between streams.
+    pub frames_rendered: u64,
+    /// Frames repeated to wait for the server timeline.
+    pub frames_inserted: u64,
+    /// Frames skipped to catch up with the server timeline.
+    pub frames_dropped: u64,
+    /// Callbacks that ran out of audio.
+    pub underruns: u64,
+    /// Decoded audio waiting to be played, in microseconds.
+    pub queued_us: u64,
+}
+
 /// Bundles gain and post-processing parameters for the data callback.
 struct CallbackConfig {
+    counters: Arc<PlaybackCounters>,
     gain_control: GainControl,
     process_callback: Option<ProcessCallback>,
     output_delay_us: Arc<AtomicU64>,
@@ -1210,6 +1241,7 @@ struct CallbackOutputs {
 
 /// Synced audio output with drift correction.
 pub struct SyncedPlayer {
+    counters: Arc<PlaybackCounters>,
     format: AudioFormat,
     _stream: Stream,
     queue: Arc<Mutex<PlaybackQueue>>,
@@ -1484,7 +1516,9 @@ impl SyncedPlayer {
         let gain = GainControl::new(config.volume, config.muted);
         let output_delay_us = Arc::new(AtomicU64::new(0));
 
+        let counters = Arc::new(PlaybackCounters::default());
         let cb_config = CallbackConfig {
+            counters: Arc::clone(&counters),
             gain_control: gain.clone(),
             process_callback,
             output_delay_us: Arc::clone(&output_delay_us),
@@ -1511,6 +1545,7 @@ impl SyncedPlayer {
         );
 
         Ok(Self {
+            counters,
             format,
             _stream: stream,
             queue,
@@ -1518,6 +1553,23 @@ impl SyncedPlayer {
             gain,
             output_delay_us,
         })
+    }
+
+    /// Reads the playback counters and the queue length.
+    pub fn stats(&self) -> PlaybackStats {
+        let queued_us = self
+            .queue
+            .lock()
+            .queued_duration_us(self.format.channels as usize, self.format.sample_rate);
+        PlaybackStats {
+            rendering: self.counters.rendering.load(Ordering::Relaxed),
+            sync_error_us: self.counters.sync_error_us.load(Ordering::Relaxed),
+            frames_rendered: self.counters.frames_rendered.load(Ordering::Relaxed),
+            frames_inserted: self.counters.frames_inserted.load(Ordering::Relaxed),
+            frames_dropped: self.counters.frames_dropped.load(Ordering::Relaxed),
+            underruns: self.counters.underruns.load(Ordering::Relaxed),
+            queued_us,
+        }
     }
 
     /// Enqueue a decoded buffer for playback.
@@ -1679,6 +1731,7 @@ impl SyncedPlayer {
                     // Advance the gain ramp even while silent so the first real
                     // audio resumes at the target gain with no fade-in.
                     let mut emit_silence = |data: &mut [$sample]| {
+                        cb_config.counters.rendering.store(false, Ordering::Relaxed);
                         let target = cb_config.gain_control.gain();
                         gain_ramp.advance(data.len() / channels, target);
                         f32_buffer.clear();
@@ -1991,6 +2044,10 @@ impl SyncedPlayer {
                                 sync_settled,
                             );
                             let error_us = decision.error_us;
+                            cb_config
+                                .counters
+                                .sync_error_us
+                                .store(error_us, Ordering::Relaxed);
                             let ungated_schedule = decision.ungated;
                             let gated_schedule = decision.gated;
                             if gated_schedule != ungated_schedule {
@@ -2253,6 +2310,25 @@ impl SyncedPlayer {
                         (missing_frames, queued_after_us, buffers_after)
                     }; // queue lock dropped before user callback
                     correction.record_corrections(corrected_frames, sample_rate);
+                    let counters = &cb_config.counters;
+                    counters.rendering.store(true, Ordering::Relaxed);
+                    counters.frames_rendered.fetch_add(
+                        (frames as u64).saturating_sub(callback_underrun_frames),
+                        Ordering::Relaxed,
+                    );
+                    // One callback either inserts or drops, never both.
+                    if corrected_frames > 0 {
+                        counters
+                            .frames_inserted
+                            .fetch_add(corrected_frames.unsigned_abs(), Ordering::Relaxed);
+                    } else {
+                        counters
+                            .frames_dropped
+                            .fetch_add(corrected_frames.unsigned_abs(), Ordering::Relaxed);
+                    }
+                    if callback_underrun_frames > 0 {
+                        counters.underruns.fetch_add(1, Ordering::Relaxed);
+                    }
 
                     let recovered = callback_underrun_frames == 0
                         && stats.consecutive_underrun_callbacks > 0;

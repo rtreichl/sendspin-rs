@@ -29,5 +29,5 @@ pub use player_session::{
 pub use pool::BufferPool;
 pub use sync_correction::{CorrectionPlanner, CorrectionSchedule};
 pub use synced_player::PlaybackControl;
-pub use synced_player::{ProcessCallback, SyncedPlayer, SyncedPlayerConfig};
+pub use synced_player::{PlaybackStats, ProcessCallback, SyncedPlayer, SyncedPlayerConfig};
 pub use types::{AudioBuffer, AudioFormat, Codec};
