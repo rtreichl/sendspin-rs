@@ -156,6 +156,21 @@ pub enum SyncQuality {
     Lost,
 }
 
+/// Local change: what the time filter currently believes.
+#[derive(Debug, Clone, Copy)]
+pub struct ClockEstimate {
+    /// Server clock minus client clock, in microseconds.
+    pub offset_us: f64,
+    /// Standard deviation of the offset, in microseconds.
+    pub uncertainty_us: f64,
+    /// Clock drift in parts per million.
+    pub drift_ppm: f64,
+    /// Whether the drift is large enough to be used.
+    pub drift_used: bool,
+    /// Accepted measurements.
+    pub samples: u32,
+}
+
 /// Clock synchronization state
 pub struct ClockSync {
     estimate_updates: tokio::sync::watch::Sender<()>,
@@ -242,6 +257,17 @@ impl ClockSync {
             );
         }
         true
+    }
+
+    /// The current estimate, for display.
+    pub fn estimate(&self) -> ClockEstimate {
+        ClockEstimate {
+            offset_us: self.filter.offset,
+            uncertainty_us: self.filter.p_oo.max(0.0).sqrt(),
+            drift_ppm: self.filter.drift * 1e6,
+            drift_used: self.filter.use_drift,
+            samples: self.filter.count,
+        }
     }
 
     /// Get current RTT in microseconds
